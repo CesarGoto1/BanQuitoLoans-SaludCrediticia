@@ -7,6 +7,8 @@ public interface ExpedienteSaludService {
 
     ResumenExpedienteSalud obtenerPorOperacion(Integer idOperacion);
 
+    ResumenExpedienteSalud obtenerPorId(Integer idExpedienteSalud);
+
     ResultadoProcesoMoraDiaria procesarMoraDiaria(
             LocalDate fechaNegocio,
             List<EntradaMoraOperacion> operaciones,
@@ -20,4 +22,6 @@ public interface ExpedienteSaludService {
     List<ResumenExpedienteSalud> listarClasificacionesPorFecha(LocalDate fechaNegocio);
 
     void marcarRegularizado(Integer idExpedienteSalud, String usuario);
+
+    ResumenCastigosPeriodo resumirCastigosConfirmados(LocalDate fechaDesde, LocalDate fechaHasta);
 }
