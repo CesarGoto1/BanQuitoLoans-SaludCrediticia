@@ -13,15 +13,23 @@ import io.grpc.StatusRuntimeException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
 public class ParametrizacionGrpcCliente implements ConsultaParametrizacionService {
 
     private final ParametrizacionGrpcGrpc.ParametrizacionGrpcBlockingStub stub;
+    private final RegistroTramosRecibidos registroTramos;
 
     public ParametrizacionGrpcCliente(ParametrizacionGrpcGrpc.ParametrizacionGrpcBlockingStub stub) {
+        this(stub, null);
+    }
+
+    @Autowired
+    ParametrizacionGrpcCliente(ParametrizacionGrpcGrpc.ParametrizacionGrpcBlockingStub stub, RegistroTramosRecibidos registroTramos) {
         this.stub = stub;
+        this.registroTramos = registroTramos;
     }
 
     @Override
@@ -68,13 +76,19 @@ public class ParametrizacionGrpcCliente implements ConsultaParametrizacionServic
                 throw new ParametrizacionNoDisponibleException("La clasificación de mora devolvió un tramo incompleto.");
             }
             Integer diasHasta = tramo.hasDiasHasta() ? tramo.getDiasHasta() : null;
+            UUID uuidVersion = UUID.fromString(tramo.getUuidVersionTramo().trim());
+            if (registroTramos != null) {
+                registroTramos.registrar(uuidVersion, tramo.getCodigo(), tramo.getDiasDesde(), diasHasta,
+                        tramo.getVigenteDesde().isBlank() ? fecha : LocalDate.parse(tramo.getVigenteDesde().trim()),
+                        tramo.getVigenteHasta().isBlank() ? null : LocalDate.parse(tramo.getVigenteHasta().trim()));
+            }
             return new TramoClasificacion(
                     tramo.getCodigo(),
                     tramo.getDiasDesde(),
                     diasHasta,
                     new BigDecimal(tramo.getPorcentajeProvision().trim()),
                     tramo.getTratamientoMora(),
-                    UUID.fromString(tramo.getUuidVersionTramo().trim()));
+                    uuidVersion);
         } catch (StatusRuntimeException excepcion) {
             throw new ParametrizacionNoDisponibleException(
                     "No se pudo clasificar los días de mora: " + excepcion.getStatus().getDescription(),

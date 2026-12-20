@@ -87,6 +87,7 @@ message RespuestaExpedienteSalud {
   string estado = 5;
   string ultima_evaluacion = 6;
   string uuid_version_tramo = 7;
+  string porcentaje_provision = 8;
 }
 
 message PeticionListarExpedientesFecha {
