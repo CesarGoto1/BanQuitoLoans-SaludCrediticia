@@ -19,5 +19,7 @@ public interface CasoCastigoRepository extends JpaRepository<CasoCastigo, Intege
     @EntityGraph(attributePaths = "expediente")
     Page<CasoCastigo> findAll(Pageable paginacion);
 
+    List<CasoCastigo> findByFechaNegocio(LocalDate fechaNegocio);
+
     List<CasoCastigo> findByEstadoAndFechaNegocioBetween(EstadoCasoCastigo estado, LocalDate fechaDesde, LocalDate fechaHasta);
 }

@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -81,10 +82,9 @@ class ExpedienteSaludServiceImplTest {
         dia9.setFechaMora(FECHA.minusDays(1));
         dia9.setAcumulado(new BigDecimal("3.3273"));
 
-        when(expedienteSaludRepository.findByIdOperacion(1001)).thenReturn(Optional.of(expediente));
-        when(moraDiariaRepository.findByExpedienteIdExpedienteSaludAndFechaMora(1, FECHA)).thenReturn(Optional.empty());
-        when(moraDiariaRepository.findFirstByExpedienteIdExpedienteSaludAndFechaMoraBeforeOrderByFechaMoraDesc(1, FECHA))
-                .thenReturn(Optional.of(dia9));
+        when(expedienteSaludRepository.findByIdOperacionIn(any())).thenReturn(List.of(expediente));
+        when(moraDiariaRepository.listarUltimoAcumuladoAntesDe(FECHA))
+                .thenReturn(List.<Object[]>of(new Object[] {dia9.getExpediente().getIdExpedienteSalud(), dia9.getAcumulado()}));
 
         ResultadoProcesoMoraDiaria resultado = service.procesarMoraDiaria(
                 FECHA,
@@ -105,11 +105,7 @@ class ExpedienteSaludServiceImplTest {
     void separaMoraEnCuentasDeOrdenDesdeDia91() {
         ExpedienteSalud exp90 = expediente(1, 1001, 90, EstadoExpedienteSalud.EN_MORA);
         ExpedienteSalud exp91 = expediente(2, 1002, 91, EstadoExpedienteSalud.EN_LITIGIO);
-        when(expedienteSaludRepository.findByIdOperacion(1001)).thenReturn(Optional.of(exp90));
-        when(expedienteSaludRepository.findByIdOperacion(1002)).thenReturn(Optional.of(exp91));
-        when(moraDiariaRepository.findByExpedienteIdExpedienteSaludAndFechaMora(any(), any())).thenReturn(Optional.empty());
-        when(moraDiariaRepository.findFirstByExpedienteIdExpedienteSaludAndFechaMoraBeforeOrderByFechaMoraDesc(any(), any()))
-                .thenReturn(Optional.empty());
+        when(expedienteSaludRepository.findByIdOperacionIn(any())).thenReturn(List.of(exp90, exp91));
 
         ResultadoProcesoMoraDiaria resultado = service.procesarMoraDiaria(
                 FECHA,
@@ -128,18 +124,16 @@ class ExpedienteSaludServiceImplTest {
     void noAcumulaMoraNiRevierteEstadoEnOperacionCastigada() {
         ExpedienteSalud castigado = expediente(1, 1001, 185, EstadoExpedienteSalud.CASTIGADO);
         UUID uuidAlDia = UUID.randomUUID();
-        when(expedienteSaludRepository.findByIdOperacion(1001)).thenReturn(Optional.of(castigado));
+        when(expedienteSaludRepository.findByIdOperacionIn(any())).thenReturn(List.of(castigado));
         when(consultaParametrizacionService.clasificarDiasMora(0, FECHA))
                 .thenReturn(new TramoClasificacion("AL_DIA", 0, 0, new BigDecimal("0.0100"), "DEVENGA", uuidAlDia));
-        when(clasificacionSaludRepository.findByExpedienteIdExpedienteSaludAndFechaNegocio(1, FECHA))
-                .thenReturn(Optional.empty());
 
         ResultadoProcesoMoraDiaria mora = service.procesarMoraDiaria(
                 FECHA,
                 List.of(new EntradaMoraOperacion(1001, 185, new BigDecimal("500.00"), new BigDecimal("0.1500"))),
                 "EOD");
         assertThat(mora.operacionesProcesadas()).isZero();
-        verify(moraDiariaRepository, never()).save(any());
+        verify(moraDiariaRepository).saveAll(argThat(moras -> !moras.iterator().hasNext()));
 
         ResultadoClasificacionCartera clasificacion = service.clasificarCartera(
                 FECHA,
@@ -160,9 +154,8 @@ class ExpedienteSaludServiceImplTest {
         yaRegistrada.setAcumulado(new BigDecimal("7.5000"));
         yaRegistrada.setEnCuentasOrden(false);
 
-        when(expedienteSaludRepository.findByIdOperacion(1001)).thenReturn(Optional.of(expediente));
-        when(moraDiariaRepository.findByExpedienteIdExpedienteSaludAndFechaMora(1, FECHA))
-                .thenReturn(Optional.of(yaRegistrada));
+        when(expedienteSaludRepository.findByIdOperacionIn(any())).thenReturn(List.of(expediente));
+        when(moraDiariaRepository.findByFechaMora(FECHA)).thenReturn(List.of(yaRegistrada));
 
         ResultadoProcesoMoraDiaria resultado = service.procesarMoraDiaria(
                 FECHA,
@@ -170,7 +163,7 @@ class ExpedienteSaludServiceImplTest {
                 "EOD");
 
         assertThat(resultado.totalMoraResultados()).isEqualByComparingTo("0.5000");
-        verify(moraDiariaRepository, never()).save(any());
+        verify(moraDiariaRepository).saveAll(argThat(moras -> !moras.iterator().hasNext()));
     }
 
     @Test
@@ -182,19 +175,13 @@ class ExpedienteSaludServiceImplTest {
         ExpedienteSalud e91 = expediente(2, 102, 90, EstadoExpedienteSalud.EN_MORA);
         ExpedienteSalud e181 = expediente(3, 103, 180, EstadoExpedienteSalud.EN_LITIGIO);
 
-        when(expedienteSaludRepository.findByIdOperacion(101)).thenReturn(Optional.of(e30));
-        when(expedienteSaludRepository.findByIdOperacion(102)).thenReturn(Optional.of(e91));
-        when(expedienteSaludRepository.findByIdOperacion(103)).thenReturn(Optional.of(e181));
+        when(expedienteSaludRepository.findByIdOperacionIn(any())).thenReturn(List.of(e30, e91, e181));
         when(consultaParametrizacionService.clasificarDiasMora(30, FECHA))
                 .thenReturn(new TramoClasificacion("VENCIDA_1_30", 1, 30, new BigDecimal("0.0500"), "DEVENGA", u30));
         when(consultaParametrizacionService.clasificarDiasMora(91, FECHA))
                 .thenReturn(new TramoClasificacion("LITIGIO_91_180", 91, 180, new BigDecimal("0.6000"), "CUENTAS_ORDEN", u91));
         when(consultaParametrizacionService.clasificarDiasMora(181, FECHA))
                 .thenReturn(new TramoClasificacion("CASTIGADA", 181, null, new BigDecimal("1.0000"), "NO_DEVENGA", u181));
-        when(clasificacionSaludRepository.findByExpedienteIdExpedienteSaludAndFechaNegocio(any(), any()))
-                .thenReturn(Optional.empty());
-        when(casoCastigoRepository.findByExpedienteIdExpedienteSaludAndFechaNegocio(3, FECHA))
-                .thenReturn(Optional.empty());
 
         ResultadoClasificacionCartera resultado = service.clasificarCartera(
                 FECHA,
@@ -212,7 +199,7 @@ class ExpedienteSaludServiceImplTest {
         assertThat(resultado.detalles().get(2).estadoNuevo()).isEqualTo("CASTIGADO");
         assertThat(resultado.detalles().get(2).candidataCastigo()).isTrue();
         assertThat(e181.getUuidVersionTramo()).isEqualTo(u181);
-        verify(casoCastigoRepository).save(any(CasoCastigo.class));
+        verify(casoCastigoRepository).saveAll(argThat(casos -> casos instanceof List<?> lista && lista.size() == 1));
     }
 
     @Test

@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 
 public interface MoraDiariaRepository extends JpaRepository<MoraDiaria, Integer> {
 
@@ -14,4 +15,10 @@ public interface MoraDiariaRepository extends JpaRepository<MoraDiaria, Integer>
             LocalDate fechaMora);
 
     List<MoraDiaria> findTop30ByExpedienteIdExpedienteSaludOrderByFechaMoraDesc(Integer idExpediente);
+
+    List<MoraDiaria> findByFechaMora(LocalDate fechaMora);
+
+    @Query("select m.expediente.idExpedienteSalud, m.acumulado from MoraDiaria m where m.fechaMora = "
+            + "(select max(p.fechaMora) from MoraDiaria p where p.expediente = m.expediente and p.fechaMora < :fechaMora)")
+    List<Object[]> listarUltimoAcumuladoAntesDe(LocalDate fechaMora);
 }

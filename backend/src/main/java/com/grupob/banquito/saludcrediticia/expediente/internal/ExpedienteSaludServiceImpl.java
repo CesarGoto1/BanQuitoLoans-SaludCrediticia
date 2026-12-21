@@ -18,8 +18,12 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
+import java.util.Set;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -32,6 +36,7 @@ public class ExpedienteSaludServiceImpl implements ExpedienteSaludService, Gesti
     private static final String CODIGO_BASE_DIAS = "PAR-11";
     private static final int DIAS_INICIO_CUENTAS_ORDEN = 91;
     private static final int DIAS_INICIO_CASTIGO = 181;
+    private static final int TAMANO_BLOQUE = 5000;
     private static final BigDecimal CERO_ESCALA_4 = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
     private static final BigDecimal CERO_ESCALA_2 = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
 
@@ -90,13 +95,43 @@ public class ExpedienteSaludServiceImpl implements ExpedienteSaludService, Gesti
         BigDecimal totalCuentasOrden = CERO_ESCALA_4;
         List<ResultadoMoraOperacion> detalles = new ArrayList<>();
 
+        operaciones.forEach(this::validarEntradaMora);
+        Map<Integer, ExpedienteSalud> expedientes = cargarExpedientes(operaciones.stream().map(EntradaMoraOperacion::idOperacion).toList());
+        List<ExpedienteSalud> expedientesNuevos = new ArrayList<>();
         for (EntradaMoraOperacion entrada : operaciones) {
-            validarEntradaMora(entrada);
-            ExpedienteSalud expediente = obtenerOCrearExpedienteMora(entrada, fechaNegocio, usuarioNormalizado, ahora);
+            if (!expedientes.containsKey(entrada.idOperacion())) {
+                ExpedienteSalud nuevo = nuevoExpedienteMora(entrada, fechaNegocio, usuarioNormalizado, ahora);
+                expedientes.put(entrada.idOperacion(), nuevo);
+                expedientesNuevos.add(nuevo);
+            }
+        }
+        if (!expedientesNuevos.isEmpty()) {
+            for (ExpedienteSalud guardado : expedienteSaludRepository.saveAll(expedientesNuevos)) {
+                expedientes.put(guardado.getIdOperacion(), guardado);
+            }
+        }
+        Map<Integer, MoraDiaria> morasDelDia = new HashMap<>();
+        for (MoraDiaria existente : moraDiariaRepository.findByFechaMora(fechaNegocio)) {
+            morasDelDia.put(existente.getExpediente().getIdExpedienteSalud(), existente);
+        }
+        Map<Integer, BigDecimal> acumuladosPrevios = new HashMap<>();
+        for (Object[] fila : moraDiariaRepository.listarUltimoAcumuladoAntesDe(fechaNegocio)) {
+            acumuladosPrevios.put((Integer) fila[0], (BigDecimal) fila[1]);
+        }
+        List<MoraDiaria> morasNuevas = new ArrayList<>();
+
+        for (EntradaMoraOperacion entrada : operaciones) {
+            ExpedienteSalud expediente = expedientes.get(entrada.idOperacion());
             if (expediente.estaCastigado()) {
                 continue;
             }
-            MoraDiaria mora = registrarOExistenteMora(expediente, entrada, fechaNegocio, factorMora, baseDias, usuarioNormalizado, ahora);
+            MoraDiaria mora = morasDelDia.get(expediente.getIdExpedienteSalud());
+            if (mora == null) {
+                mora = nuevaMora(expediente, entrada, fechaNegocio, factorMora, baseDias,
+                        acumuladosPrevios.getOrDefault(expediente.getIdExpedienteSalud(), CERO_ESCALA_4), usuarioNormalizado, ahora);
+                morasDelDia.put(expediente.getIdExpedienteSalud(), mora);
+                morasNuevas.add(mora);
+            }
             if (Boolean.TRUE.equals(mora.getEnCuentasOrden())) {
                 totalCuentasOrden = totalCuentasOrden.add(mora.getInteresMoraDia()).setScale(4, RoundingMode.HALF_UP);
             } else {
@@ -109,6 +144,7 @@ public class ExpedienteSaludServiceImpl implements ExpedienteSaludService, Gesti
                     mora.getAcumulado(),
                     Boolean.TRUE.equals(mora.getEnCuentasOrden())));
         }
+        moraDiariaRepository.saveAll(morasNuevas);
 
         return new ResultadoProcesoMoraDiaria(
                 fechaNegocio,
@@ -137,19 +173,38 @@ public class ExpedienteSaludServiceImpl implements ExpedienteSaludService, Gesti
         int casosCastigoPropuestos = 0;
         List<ResultadoClasificacionOperacion> detalles = new ArrayList<>();
 
-        for (EntradaClasificacionOperacion entrada : operaciones) {
-            validarEntradaClasificacion(entrada);
-            TramoClasificacion tramo = consultaParametrizacionService.clasificarDiasMora(entrada.diasMora(), fechaNegocio);
-            Optional<ExpedienteSalud> existenteOpt = expedienteSaludRepository.findByIdOperacion(entrada.idOperacion());
-            String estadoAnterior = existenteOpt.map(exp -> exp.getEstado().name()).orElse("");
+        operaciones.forEach(this::validarEntradaClasificacion);
+        Map<Integer, TramoClasificacion> tramos = new HashMap<>();
+        Map<Integer, ExpedienteSalud> expedientes = cargarExpedientes(
+                operaciones.stream().map(EntradaClasificacionOperacion::idOperacion).toList());
+        Map<Integer, ClasificacionSalud> clasificacionesDelDia = new HashMap<>();
+        for (ClasificacionSalud existente : clasificacionSaludRepository.findByFechaNegocioOrderByIdClasificacionSaludAsc(fechaNegocio)) {
+            clasificacionesDelDia.put(existente.getExpediente().getIdExpedienteSalud(), existente);
+        }
+        Set<Integer> expedientesConCaso = new HashSet<>();
+        for (CasoCastigo caso : casoCastigoRepository.findByFechaNegocio(fechaNegocio)) {
+            expedientesConCaso.add(caso.getExpediente().getIdExpedienteSalud());
+        }
+        List<ExpedienteSalud> expedientesNuevos = new ArrayList<>();
+        List<ClasificacionSalud> clasificacionesPorGuardar = new ArrayList<>();
+        List<CasoCastigo> casosNuevos = new ArrayList<>();
+        List<EntradaClasificacionOperacion> entradasDeNuevos = new ArrayList<>();
+        List<TramoClasificacion> tramosDeNuevos = new ArrayList<>();
 
-            ExpedienteSalud expediente = existenteOpt.orElseGet(() -> {
-                ExpedienteSalud nuevo = new ExpedienteSalud();
-                nuevo.setIdOperacion(entrada.idOperacion());
-                nuevo.setUsuarioCreacion(usuarioNormalizado);
-                nuevo.setFechaCreacion(ahora);
-                return nuevo;
-            });
+        for (EntradaClasificacionOperacion entrada : operaciones) {
+            TramoClasificacion tramo = tramos.computeIfAbsent(entrada.diasMora(),
+                    dias -> consultaParametrizacionService.clasificarDiasMora(dias, fechaNegocio));
+            ExpedienteSalud existente = expedientes.get(entrada.idOperacion());
+            String estadoAnterior = existente == null ? "" : existente.getEstado().name();
+
+            ExpedienteSalud expediente = existente;
+            if (expediente == null) {
+                expediente = new ExpedienteSalud();
+                expediente.setIdOperacion(entrada.idOperacion());
+                expediente.setUsuarioCreacion(usuarioNormalizado);
+                expediente.setFechaCreacion(ahora);
+                expedientes.put(entrada.idOperacion(), expediente);
+            }
 
             EstadoExpedienteSalud estadoNuevo = expediente.estaCastigado()
                     ? EstadoExpedienteSalud.CASTIGADO
@@ -165,13 +220,20 @@ public class ExpedienteSaludServiceImpl implements ExpedienteSaludService, Gesti
                 expediente.setUsuarioModificacion(usuarioNormalizado);
                 expediente.setFechaModificacion(ahora);
             }
-            expediente = expedienteSaludRepository.save(expediente);
-
-            guardarClasificacionDiaria(expediente, fechaNegocio, entrada.diasMora(), tramo, usuarioNormalizado, ahora);
-
             boolean candidataCastigo = entrada.diasMora() >= DIAS_INICIO_CASTIGO;
-            if (candidataCastigo && registrarCasoCastigoSiNoExiste(expediente, fechaNegocio, entrada, usuarioNormalizado, ahora)) {
-                casosCastigoPropuestos++;
+            if (expediente.getIdExpedienteSalud() == null) {
+                if (!expedientesNuevos.contains(expediente)) {
+                    expedientesNuevos.add(expediente);
+                }
+                entradasDeNuevos.add(entrada);
+                tramosDeNuevos.add(tramo);
+            } else {
+                clasificacionesPorGuardar.add(prepararClasificacionDiaria(clasificacionesDelDia, expediente, fechaNegocio,
+                        entrada.diasMora(), tramo, usuarioNormalizado, ahora));
+                if (candidataCastigo && expedientesConCaso.add(expediente.getIdExpedienteSalud())) {
+                    casosNuevos.add(nuevoCasoCastigo(expediente, fechaNegocio, entrada, usuarioNormalizado, ahora));
+                    casosCastigoPropuestos++;
+                }
             }
             if (!estadoAnterior.equals(estadoNuevo.name())) {
                 cambiosEstado++;
@@ -186,6 +248,24 @@ public class ExpedienteSaludServiceImpl implements ExpedienteSaludService, Gesti
                     tramo.uuidVersionTramo(),
                     candidataCastigo));
         }
+        if (!expedientesNuevos.isEmpty()) {
+            Map<Integer, ExpedienteSalud> guardados = new HashMap<>();
+            for (ExpedienteSalud guardado : expedienteSaludRepository.saveAll(expedientesNuevos)) {
+                guardados.put(guardado.getIdOperacion(), guardado);
+            }
+            for (int i = 0; i < entradasDeNuevos.size(); i++) {
+                EntradaClasificacionOperacion entrada = entradasDeNuevos.get(i);
+                ExpedienteSalud expediente = guardados.get(entrada.idOperacion());
+                clasificacionesPorGuardar.add(prepararClasificacionDiaria(clasificacionesDelDia, expediente, fechaNegocio,
+                        entrada.diasMora(), tramosDeNuevos.get(i), usuarioNormalizado, ahora));
+                if (entrada.diasMora() >= DIAS_INICIO_CASTIGO && expedientesConCaso.add(expediente.getIdExpedienteSalud())) {
+                    casosNuevos.add(nuevoCasoCastigo(expediente, fechaNegocio, entrada, usuarioNormalizado, ahora));
+                    casosCastigoPropuestos++;
+                }
+            }
+        }
+        clasificacionSaludRepository.saveAll(clasificacionesPorGuardar);
+        casoCastigoRepository.saveAll(casosNuevos);
 
         return new ResultadoClasificacionCartera(
                 fechaNegocio,
@@ -345,49 +425,49 @@ public class ExpedienteSaludServiceImpl implements ExpedienteSaludService, Gesti
         }
     }
 
-    private ExpedienteSalud obtenerOCrearExpedienteMora(
+    private Map<Integer, ExpedienteSalud> cargarExpedientes(List<Integer> idsOperacion) {
+        List<Integer> ids = new ArrayList<>(new LinkedHashSet<>(idsOperacion));
+        Map<Integer, ExpedienteSalud> expedientes = new HashMap<>();
+        for (int desde = 0; desde < ids.size(); desde += TAMANO_BLOQUE) {
+            List<Integer> bloque = ids.subList(desde, Math.min(desde + TAMANO_BLOQUE, ids.size()));
+            for (ExpedienteSalud expediente : expedienteSaludRepository.findByIdOperacionIn(bloque)) {
+                expedientes.put(expediente.getIdOperacion(), expediente);
+            }
+        }
+        return expedientes;
+    }
+
+    private ExpedienteSalud nuevoExpedienteMora(
             EntradaMoraOperacion entrada,
             LocalDate fechaNegocio,
             String usuario,
             OffsetDateTime ahora) {
-        return expedienteSaludRepository.findByIdOperacion(entrada.idOperacion())
-                .orElseGet(() -> {
-                    ExpedienteSalud nuevo = new ExpedienteSalud();
-                    nuevo.setIdOperacion(entrada.idOperacion());
-                    nuevo.setDiasMora(entrada.diasMora());
-                    nuevo.setTramoCodigo(null);
-                    nuevo.setUuidVersionTramo(null);
-                    nuevo.setEstado(determinarEstadoPorDias(entrada.diasMora()));
-                    nuevo.setUltimaEvaluacion(fechaNegocio);
-                    nuevo.setActualizadoEn(ahora);
-                    nuevo.setUsuarioCreacion(usuario);
-                    nuevo.setFechaCreacion(ahora);
-                    return expedienteSaludRepository.save(nuevo);
-                });
+        ExpedienteSalud nuevo = new ExpedienteSalud();
+        nuevo.setIdOperacion(entrada.idOperacion());
+        nuevo.setDiasMora(entrada.diasMora());
+        nuevo.setTramoCodigo(null);
+        nuevo.setUuidVersionTramo(null);
+        nuevo.setEstado(determinarEstadoPorDias(entrada.diasMora()));
+        nuevo.setUltimaEvaluacion(fechaNegocio);
+        nuevo.setActualizadoEn(ahora);
+        nuevo.setUsuarioCreacion(usuario);
+        nuevo.setFechaCreacion(ahora);
+        return nuevo;
     }
 
-    private MoraDiaria registrarOExistenteMora(
+    private MoraDiaria nuevaMora(
             ExpedienteSalud expediente,
             EntradaMoraOperacion entrada,
             LocalDate fechaNegocio,
             BigDecimal factorMora,
             BigDecimal baseDias,
+            BigDecimal acumuladoPrevio,
             String usuario,
             OffsetDateTime ahora) {
-        Optional<MoraDiaria> existente = moraDiariaRepository.findByExpedienteIdExpedienteSaludAndFechaMora(
-                expediente.getIdExpedienteSalud(), fechaNegocio);
-        if (existente.isPresent()) {
-            return existente.get();
-        }
         BigDecimal capitalVencido = entrada.capitalVencido().setScale(2, RoundingMode.HALF_UP);
         BigDecimal tasaMoraAnual = entrada.tasaNominal().multiply(factorMora);
         BigDecimal interesMoraDia = capitalVencido.multiply(tasaMoraAnual)
                 .divide(baseDias, 4, RoundingMode.HALF_UP);
-        BigDecimal acumuladoPrevio = moraDiariaRepository
-                .findFirstByExpedienteIdExpedienteSaludAndFechaMoraBeforeOrderByFechaMoraDesc(
-                        expediente.getIdExpedienteSalud(), fechaNegocio)
-                .map(MoraDiaria::getAcumulado)
-                .orElse(CERO_ESCALA_4);
         BigDecimal acumulado = acumuladoPrevio.add(interesMoraDia).setScale(4, RoundingMode.HALF_UP);
         boolean enCuentasOrden = entrada.diasMora() >= DIAS_INICIO_CUENTAS_ORDEN;
 
@@ -401,26 +481,24 @@ public class ExpedienteSaludServiceImpl implements ExpedienteSaludService, Gesti
         mora.setEnCuentasOrden(enCuentasOrden);
         mora.setUsuarioCreacion(usuario);
         mora.setFechaCreacion(ahora);
-        return moraDiariaRepository.save(mora);
+        return mora;
     }
 
-    private void guardarClasificacionDiaria(
+    private ClasificacionSalud prepararClasificacionDiaria(
+            Map<Integer, ClasificacionSalud> clasificacionesDelDia,
             ExpedienteSalud expediente,
             LocalDate fechaNegocio,
             int diasMora,
             TramoClasificacion tramo,
             String usuario,
             OffsetDateTime ahora) {
-        Optional<ClasificacionSalud> existente = clasificacionSaludRepository
-                .findByExpedienteIdExpedienteSaludAndFechaNegocio(expediente.getIdExpedienteSalud(), fechaNegocio);
-        if (existente.isPresent()) {
-            ClasificacionSalud clasificacion = existente.get();
-            clasificacion.setDiasMora(diasMora);
-            clasificacion.setUuidVersionTramo(tramo.uuidVersionTramo());
-            clasificacion.setUsuarioModificacion(usuario);
-            clasificacion.setFechaModificacion(ahora);
-            clasificacionSaludRepository.save(clasificacion);
-            return;
+        ClasificacionSalud existente = clasificacionesDelDia.get(expediente.getIdExpedienteSalud());
+        if (existente != null) {
+            existente.setDiasMora(diasMora);
+            existente.setUuidVersionTramo(tramo.uuidVersionTramo());
+            existente.setUsuarioModificacion(usuario);
+            existente.setFechaModificacion(ahora);
+            return existente;
         }
         ClasificacionSalud clasificacion = new ClasificacionSalud();
         clasificacion.setExpediente(expediente);
@@ -429,20 +507,16 @@ public class ExpedienteSaludServiceImpl implements ExpedienteSaludService, Gesti
         clasificacion.setUuidVersionTramo(tramo.uuidVersionTramo());
         clasificacion.setUsuarioCreacion(usuario);
         clasificacion.setFechaCreacion(ahora);
-        clasificacionSaludRepository.save(clasificacion);
+        clasificacionesDelDia.put(expediente.getIdExpedienteSalud(), clasificacion);
+        return clasificacion;
     }
 
-    private boolean registrarCasoCastigoSiNoExiste(
+    private CasoCastigo nuevoCasoCastigo(
             ExpedienteSalud expediente,
             LocalDate fechaNegocio,
             EntradaClasificacionOperacion entrada,
             String usuario,
             OffsetDateTime ahora) {
-        Optional<CasoCastigo> existente = casoCastigoRepository
-                .findByExpedienteIdExpedienteSaludAndFechaNegocio(expediente.getIdExpedienteSalud(), fechaNegocio);
-        if (existente.isPresent()) {
-            return false;
-        }
         BigDecimal saldoCastigado = entrada.saldoCapital().setScale(2, RoundingMode.HALF_UP);
         CasoCastigo caso = new CasoCastigo();
         caso.setExpediente(expediente);
@@ -453,8 +527,7 @@ public class ExpedienteSaludServiceImpl implements ExpedienteSaludService, Gesti
         caso.setEstado(EstadoCasoCastigo.PROPUESTO);
         caso.setUsuarioCreacion(usuario);
         caso.setFechaCreacion(ahora);
-        casoCastigoRepository.save(caso);
-        return true;
+        return caso;
     }
 
     private EstadoExpedienteSalud determinarEstadoPorDias(int diasMora) {

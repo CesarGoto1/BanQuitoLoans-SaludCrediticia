@@ -32,6 +32,8 @@ import io.grpc.stub.StreamObserver;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.function.Supplier;
 import org.springframework.grpc.server.service.GrpcService;
 
@@ -117,12 +119,14 @@ public class SaludCrediticiaGrpcController extends SaludCrediticiaGrpcGrpc.Salud
             StreamObserver<RespuestaListarExpedientesFecha> observador) {
         responder(observador, () -> {
             LocalDate fecha = LocalDate.parse(peticion.getFechaNegocio());
+            Map<Integer, String> porcentajes = new HashMap<>();
             return RespuestaListarExpedientesFecha.newBuilder()
                     .setFechaNegocio(fecha.toString())
                     .addAllExpedientes(expedienteSaludService.listarClasificacionesPorFecha(fecha).stream()
                             .map(expediente -> convertir(expediente).toBuilder()
-                                    .setPorcentajeProvision(consultaParametrizacionService
-                                            .clasificarDiasMora(expediente.diasMora(), fecha).porcentajeProvision().toPlainString())
+                                    .setPorcentajeProvision(porcentajes.computeIfAbsent(expediente.diasMora(),
+                                            dias -> consultaParametrizacionService.clasificarDiasMora(dias, fecha)
+                                                    .porcentajeProvision().toPlainString()))
                                     .build())
                             .toList())
                     .build();
